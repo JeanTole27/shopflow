@@ -320,10 +320,6 @@ y en el chat (opción 1): "Consulta el estado del pedido SF-1001".
 
 ---
 
-## 10. Cambio adicional
-
-_Pendiente: se documentará aquí el requerimiento recibido, los archivos modificados, las decisiones tomadas y las pruebas nuevas o actualizadas._
-
 ---
 
 ## 11. Uso de herramientas de IA
