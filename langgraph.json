@@ -1,0 +1,9 @@
+{
+  "$schema": "https://langgra.ph/schema.json",
+  "python_version": "3.11",
+  "dependencies": ["."],
+  "graphs": {
+    "shopflow": "./src/shopflow/studio.py:make_graph"
+  },
+  "env": ".env"
+}

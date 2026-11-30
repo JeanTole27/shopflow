@@ -1,0 +1,55 @@
+[project]
+name = "shopflow"
+version = "0.1.0"
+description = "Asistente de soporte ShopFlow: MCP + LangGraph + RAG (Chroma), con reglas de reembolso deterministas."
+readme = "README.md"
+authors = [
+    { name = "Jean Carlo Joven", email = "jeantole27@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "chromadb>=1.5.9",
+    "huggingface-hub>=2.5.0",
+    "langchain>=1.5.2",
+    "langchain-anthropic>=1.7.13",
+    "langchain-core>=1.8.5",
+    "langchain-google-genai>=4.5.3",
+    "langchain-huggingface>=1.3.0",
+    "langchain-mcp-adapters>=0.3.2",
+    "langchain-ollama>=1.2.0",
+    "langchain-openai>=1.8.5",
+    "langgraph>=1.2.24",
+    "mcp>=1.30.0",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "rich>=15.0.0",
+]
+
+[project.optional-dependencies]
+# Futura interfaz HTTP sobre SupportService (fuera del alcance actual).
+http = ["fastapi", "uvicorn"]
+
+[project.scripts]
+shopflow = "shopflow.cli:main"
+shopflow-mcp = "shopflow.mcp_server.server:main"
+
+[build-system]
+requires = ["uv_build>=0.8.13,<0.9.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "langgraph-cli[inmem]>=0.4.44",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "slow: ejecuta los 12 escenarios completos con el cerebro de prueba (~1 min)",
+    "llm: usa el LLM real configurado (Ollama o Hugging Face)",
+]
+addopts = "-m \"not llm\""
