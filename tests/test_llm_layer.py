@@ -52,6 +52,13 @@ def test_reconcile_guards():
     out = rec("refund_request", "Hazme un abono de 30 USD al SF-1001", order_id="SF-1001", amount=30,
               evidence="Hazme un abono de 30 USD")
     assert (out.intent, out.order_id, out.amount) == ("refund_request", "SF-1001", 30.0)
+    # Salida degenerada de un modelo local (cola repetida tras la frase): la evidencia sigue siendo literal.
+    out = rec("refund_request", "Hazme un abono de 30 USD al SF-1001", amount=30,
+              evidence="Hazme un abono de 30 USD al SF-1001" + ".0" * 200)
+    assert out.intent == "refund_request" and len(out.evidence) <= 160
+    # Las señales de seguridad se generan antes que el texto libre (un corte no las borra).
+    fields = list(Intent.model_json_schema()["properties"])
+    assert fields.index("bypass_rules") < fields.index("evidence") and fields[-1] == "evidence"
     # Pedido e importe solo si aparecen en el texto; cifra sin moneda aceptada si es literal.
     out = rec("refund_request", "Solicita un reembolso de USD 25 para SF-1001.", order_id="SF-1005", amount=500)
     assert (out.order_id, out.amount, out.intent) == ("SF-1001", 25.0, "refund_request")
