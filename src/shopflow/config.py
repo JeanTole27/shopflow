@@ -24,6 +24,7 @@ SERVER_ENV_VARS = (
     "SHOPFLOW_APPROVAL_TTL_SECONDS",
     "SHOPFLOW_OPERATOR_SECRET",
     "SHOPFLOW_SIMULATE_FAILURE",
+    "SHOPFLOW_DUPLICATE_WINDOW_SECONDS",
 )
 
 
@@ -56,6 +57,9 @@ class Settings:
     mcp_retries: int
     rag_top_k: int
     rag_min_score: float
+    duplicate_window_seconds: int  # bloqueo de reembolsos idénticos repetidos (doble envío)
+    llm_compose: str  # auto | always | never: cuándo redacta el LLM la respuesta final
+    fast_path: bool  # opcional: consultas de solo lectura con reglas, sin LLM (por defecto, no)
 
 
 def get_settings() -> Settings:
@@ -84,6 +88,9 @@ def get_settings() -> Settings:
         mcp_retries=int(_env("SHOPFLOW_MCP_RETRIES", "2")),
         rag_top_k=int(_env("SHOPFLOW_RAG_TOP_K", "3")),
         rag_min_score=float(_env("SHOPFLOW_RAG_MIN_SCORE", "0.35")),
+        duplicate_window_seconds=int(_env("SHOPFLOW_DUPLICATE_WINDOW_SECONDS", "120")),
+        llm_compose=_env("SHOPFLOW_LLM_COMPOSE", "auto").lower(),
+        fast_path=_env("SHOPFLOW_FAST_PATH", "false").lower() in {"1", "true", "yes", "si"},
     )
 
 

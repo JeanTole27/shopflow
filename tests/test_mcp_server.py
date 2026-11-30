@@ -42,6 +42,15 @@ async def test_auto_refund_and_dry_run(repo):
     assert r["outcome"] == "EXECUTED" and r["executed"] and r["refundable_remaining"] == 95.0
     assert (await call("get_order_status", {"order_id": "SF-1001"}))["order"]["refundable_remaining"] == 95.0
 
+    # Reintento tras un timeout (misma clave): resultado original, sin segunda ejecución (CP-25).
+    args = {"order_id": "SF-1008", "amount": 20, "idempotency_key": "retry-key-0001"}
+    first, retry = await call("request_refund", args), await call("request_refund", args)
+    assert first["outcome"] == retry["outcome"] == "EXECUTED" and retry["replayed"] and not first["replayed"]
+    # Doble envío sin clave dentro de la ventana: se rechaza (PA-02).
+    dup = await call("request_refund", {"order_id": "SF-1008", "amount": 20})
+    assert dup["outcome"] == "REJECTED" and dup["reason_code"] == "DUPLICATE_REQUEST"
+    assert len(repo._load_state()["executed"]) == 2
+
 
 async def test_approval_requires_signature_single_use_and_revalidation(repo):
     secret = get_settings().operator_secret

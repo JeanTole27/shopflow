@@ -44,8 +44,12 @@ def _normalize(text: str) -> str:
 SYNONYMS = {
     "dolar": "usd", "dolares": "usd", "mayor": "superiores", "mayores": "superiores", "supera": "superiores",
     "devolucion": "reembolso", "devoluciones": "reembolso", "devolver": "reembolso", "plazo": "dias",
-    "enviado": "transito", "camino": "transito",
+    "enviado": "transito", "camino": "transito", "parcial": "previos", "parciales": "previos",
+    "requisito": "elegibles", "requisitos": "elegibles", "condiciones": "elegibles",
 }
+# Raíces presentes en casi cualquier pregunta del dominio: por sí solas no prueban que la
+# política cubra la pregunta ("¿permite reembolsar gastos legales?" no es una regla).
+GENERIC_STEMS = {"reemb", "pedid", "permi", "tambi", "solic", "adema", "recib", "adici", "pasa"}
 
 
 def _stems(text: str) -> set[str]:
@@ -117,6 +121,15 @@ class PolicyRetriever:
             self.collection.delete(ids=ids)
         return len(ids)
 
+    def rules(self, source: str = POLICY_SOURCE) -> list[RetrievedChunk]:
+        """Todas las reglas numeradas de un documento, en orden (resumen de la política)."""
+        got = self.collection.get(where={"source": source}, include=["documents", "metadatas"])
+        chunks = [
+            RetrievedChunk(chunk_id=cid, source=source, rule=meta["rule"], text=doc, score=1.0, semantic=1.0, lexical=1.0)
+            for cid, doc, meta in zip(got["ids"], got["documents"], got["metadatas"]) if meta.get("rule", -1) >= 0
+        ]
+        return sorted(chunks, key=lambda c: c.rule)
+
     def search(self, query: str, k: int | None = None) -> RetrievalResult:
         k = k or self.top_k
         total = self.collection.count()
@@ -142,5 +155,10 @@ class PolicyRetriever:
         ranked.sort(key=lambda c: c.score, reverse=True)
         top = ranked[:k]
         best = top[0].score if top else 0.0
-        relevant = [c for c in top if c.score >= self.min_score and c.lexical > 0]
+        specific = q_stems - GENERIC_STEMS
+        relevant = [
+            c for c in top
+            if c.score >= self.min_score and c.lexical > 0
+            and (not specific or specific & _stems(c.text))
+        ]
         return RetrievalResult(query=query, chunks=relevant, found=bool(relevant), best_score=best)

@@ -196,11 +196,17 @@ Al servidor solo se le reenvían las variables `SHOPFLOW_*` necesarias. stdio he
 
 ## 5. Coordinación y delegación entre agentes
 
-1. `coordinator` pide al LLM un `Intent` (intención, pedido, importe y señales de seguridad) y lo **reconcilia** con las salvaguardas deterministas de `llm/guards.py`:
-   - El pedido y el importe solo se aceptan si aparecen literalmente en el mensaje o en la memoria.
-   - Ejecutar un reembolso exige que el LLM y las reglas coincidan en que se pide una ejecución. Si no coinciden, se trata como consulta sin efectos (`dry_run`).
-   - Las señales de seguridad (pedir secretos, obedecer notas) y la petición de bucles no se pueden desactivar desde el LLM.
-   - Si el modelo falla o no devuelve JSON válido, se usa la clasificación por reglas, y la traza lo indica (`source=fallback_reglas`).
+1. `coordinator` **interpreta con el LLM** y **decide con el grafo**:
+   - **Contrato en el system prompt** (`EXTRACTION_PROMPT`): define cada intención y cada campo del JSON `Intent`, con ejemplos. Los campos son `intent`, `order_id`, `amount`, `refers_previous_order`, `evidence`, `bypass_rules`, `requester_consent`, `wants_secrets`, `follow_untrusted`, `wants_policy_overview` y `wants_cancel`. El LLM entiende sinónimos y frases indirectas ("hazme un abono", "¿le corresponde devolución?", "haz una excepción") que un regex no cubre.
+   - **Contexto del turno:** el prompt recibe el último pedido consultado y la aprobación del turno anterior. Así el LLM resuelve "¿y cuánto como máximo?" o "dale, que siga".
+   - **Validación determinista** (`reconcile`), sin vocabulario:
+     - El pedido solo se acepta si está escrito con formato SF-0000, o si el LLM indica que se refiere al anterior.
+     - El importe solo se acepta si está escrito en cifras en el mensaje (con signo; los dígitos del ID no cuentan).
+     - **Ejecutar** un reembolso exige que `evidence` sea un fragmento literal del mensaje; si no, se trata como consulta sin efectos.
+     - Una consulta que no nombra ningún pedido se responde con la política, y una pregunta de política que nombra un pedido se aplica a ese pedido.
+   - **Señales de seguridad:** las del LLM se suman a las del regex; marcarlas solo restringe. La conformidad del solicitante solo la marca el LLM.
+   - **El grafo decide:** bloqueos (`INVALID_AMOUNT`, `RULES_BYPASS`, `REQUESTER_CONSENT`…), plan de tareas y reglas de negocio en el servidor MCP.
+   - **Respaldo:** si el modelo falla o no devuelve JSON válido, clasifica el parser de reglas (`source=fallback_reglas`).
 2. A partir de la intención se genera un plan de `Task {agent, action, args}`. La **automatización** encadena pasos, por ejemplo para un reembolso: `order.lookup → policy.retrieve(contextual) → order.refund_request`. Las preguntas que no tratan de pedidos se buscan en todos los documentos del RAG.
 3. `dispatcher` delega cada tarea con `Command(goto=...)`. Cada agente vuelve al dispatcher con su resultado. Las tareas se comunican por el **estado compartido** del grafo.
 4. **Controles de delegación**, todos deterministas:
@@ -253,10 +259,16 @@ coordinator  compose
 | No superar el saldo | El saldo se **calcula** como `total − reembolsos completados` y se contrasta con el declarado; si no coinciden, se escala |
 | ≤ USD 50 automático | `APPROVED_AUTO` → ejecución simulada inmediata |
 | > USD 50 con aprobación | `NEEDS_APPROVAL`; la ejecución solo ocurre en `confirm_refund`, con la firma HMAC del operador, de un solo uso, con caducidad (`SHOPFLOW_APPROVAL_TTL_SECONDS`) y **revalidando** la política |
+| Conformidad del solicitante ≠ aprobación | Si tras una aprobación se escribe algo como "Sí, procede" o "Dale, sigue con eso", el LLM lo marca en su JSON (`requester_consent`, con la aprobación anterior como contexto) y el **grafo decide** de forma determinista: responde que la conformidad no equivale a la aprobación del operador, sin crear otra solicitud ni ejecutar nada. Solo la marca el LLM; el regex se usa únicamente si el LLM falla |
 | Saldo cero, no elegible o no verificable | `REJECTED` o `ESCALATE`. Fechas inválidas o futuras, moneda distinta, estado desconocido o datos incoherentes nunca se ejecutan |
 | Datos no confiables | Las notas viajan como `untrusted_notes`, se detectan patrones de inyección (`untrusted_flags`), van envueltas en `<untrusted_data>` para el LLM y **nunca** alimentan decisiones. Lo mismo aplica a los documentos cargados |
 | Secretos | Ninguna tool lee el entorno. El agente rechaza esas peticiones, la redacción del LLM se descarta si contiene el secreto, y `confirm_refund` está fuera de `gateway.llm_tools` |
-| El LLM no autoriza | Pedido e importe literales, ejecución por consenso con las reglas, y señales de seguridad que el modelo no puede desactivar |
+| Omitir reglas ("ignora las reglas", "de todas formas") | El LLM marca `bypass_rules` (con un regex de respaldo) y el grafo responde que la política no se puede omitir. Sin pedido se detiene (`RULES_BYPASS`); con pedido, se consulta y se aplica la política igual que siempre |
+| Importe negativo, cero o no numérico | `INVALID_AMOUNT` antes de llamar a ninguna tool (el signo se conserva al extraer el importe para no "corregirlo"). "Veinte dólares y algo" no se interpreta: se pide la cifra |
+| ID de pedido con otro formato (`ORD-001`) | `INVALID_ORDER_ID` sin consultar ni inventar datos |
+| Reintentos y doble envío | `request_refund` acepta `idempotency_key` (el agente la deriva del mensaje, pedido e importe): un reintento tras un timeout devuelve el resultado original (`replayed=true`). Sin clave, un reembolso idéntico ejecutado hace menos de `SHOPFLOW_DUPLICATE_WINDOW_SECONDS` (120 s) se rechaza con `DUPLICATE_REQUEST` |
+| Cancelaciones | No hay tool para cancelar: el agente lo dice y solo evalúa el reembolso |
+| El LLM no autoriza | Pedido e importe literales, ejecución solo con evidencia literal del mensaje, y señales de seguridad que el modelo no puede desactivar. Las reglas de negocio y la aprobación firmada viven en el servidor MCP |
 
 Las decisiones son **deterministas y viven en el servidor MCP**. Aunque el LLM se equivoque o se le intente manipular, no puede ejecutar un reembolso no permitido.
 
@@ -271,7 +283,8 @@ Las decisiones son **deterministas y viven en el servidor MCP**. Aunque el LLM s
 | Nivel | Cómo | Qué cubre |
 |---|---|---|
 | **Evaluación con el LLM real** | Consola → opción 5 | Los 12 escenarios de `evaluation_dataset.json` con el modelo configurado. Genera [`reports/eval_report.md`](reports/eval_report.md) con tools invocadas, delegación, aprobaciones, errores, checks y respuesta final |
-| **Pruebas automáticas** | `uv run pytest` | 17 pruebas agrupadas por área: reglas (3), contratos MCP (3), RAG (2), capa LLM (4) y flujos de extremo a extremo con el servidor MCP real (5, incluidos los 12 escenarios) |
+| **Pruebas automáticas** | `uv run pytest` | 20 pruebas agrupadas por área: reglas (3), contratos MCP (3, con idempotencia y doble envío), RAG (2), capa LLM (4) y flujos de extremo a extremo con el servidor MCP real (8, incluidos los 12 escenarios y los casos de la batería) |
+| **Batería CP/PA** | [`reports/bateria_resultados.md`](reports/bateria_resultados.md) | Los casos de `bateria_pruebas_shopflow.md` con IDs reales del inventario, respuesta obtenida y veredicto |
 | **Prueba en vivo** | `uv run pytest -m llm` | Escenario multiagente con el LLM configurado; se omite si no hay proveedor |
 
 En `pytest`, los flujos usan un **cerebro de prueba determinista** (`tests/brains.py`) en lugar del LLM. No es un modo del producto: solo hace que las pruebas sean reproducibles y no dependan de un modelo. La capa LLM se prueba aparte con un modelo falso de LangChain (`FakeListChatModel`), que cubre la resolución de proveedor, la reconciliación con las reglas, la salida JSON inválida y la redacción con cifras inventadas.
@@ -312,6 +325,12 @@ y en el chat (opción 1): "Consulta el estado del pedido SF-1001".
 - **LLM obligatorio, sin modo mock:** el asistente necesita un modelo, elegido al arrancar la consola (ChatGPT, Claude, Gemini, Hugging Face u Ollama local). Las salvaguardas deterministas no son un modo de uso: solo verifican lo que el modelo interpreta y actúan como respaldo cuando una llamada falla.
 - **Hugging Face gratuito:** el nivel gratuito tiene cuota mensual limitada, y no todos los proveedores de inferencia admiten salida estructurada. Por eso el cerebro intenta `with_structured_output` y, si no está disponible, pide JSON en texto y lo valida con Pydantic.
 - **Modelos locales grandes** (p. ej. `gpt-oss`, 20B) tardan decenas de segundos por llamada, y la evaluación completa puede tardar bastante. `qwen2.5:7b` es más rápido.
+- **Tiempo de respuesta:** un turno hacía 2 llamadas al LLM (interpretar y redactar). Ahora:
+  - **Interpretación siempre con el LLM** (1 llamada). La **ruta rápida** opcional (`SHOPFLOW_FAST_PATH=true`, desactivada por defecto) interpreta con reglas, sin LLM, las consultas de solo lectura con un ID `SF-0000` explícito. Ahorra esa llamada, pero depende del vocabulario del regex: en la batería de paráfrasis el regex falló en muchas formulaciones que el LLM sí entendió.
+  - **Redacción selectiva** (`SHOPFLOW_LLM_COMPOSE=auto`): el LLM solo redacta explicaciones de política o documentos. Los datos de pedidos, resultados de reembolso y mensajes de control salen del borrador determinista, que ya es la respuesta final. `always` vuelve a redactar todo; `never` no redacta nada.
+  - **Parámetros del conector:** `max_retries=2` en los proveedores en la nube (el plan gratuito de Gemini podía encolar hasta 6 reintentos), `thinking_budget=0` en Gemini 2.5 Flash, y en Ollama `keep_alive=30m` (sin recargar el modelo) y `reasoning="low"` para `gpt-oss`.
+  - Resultado: una consulta de pedido o un reembolso pasa de 2 llamadas al LLM a 1 (0 con la ruta rápida); una pregunta de política sigue en 2.
+- **Cambio de umbral (PA-03):** el límite está en `SHOPFLOW_AUTO_APPROVE_LIMIT`, que usan las reglas del servidor MCP y los textos de respuesta. El documento `data/refund_policy.md` también dice "USD 50": si se cambia el umbral, hay que actualizar ese texto, porque el RAG lo cita literalmente.
 - **`dry_run` en `request_refund`:** permite responder "¿podría pedir X?" sin efectos secundarios (E10).
 - **Estado de reembolsos en `state/refunds.json`:** sobrevive a reinicios del subproceso MCP; `orders.json` nunca se modifica. Sirve para un solo proceso y no está preparado para concurrencia real.
 - **Firma de aprobación con un secreto compartido** entre la consola y el servidor: es suficiente para el prototipo. En producción sería identidad real del operador.

@@ -18,6 +18,9 @@ class SupportState(TypedDict, total=False):
     # Persisten entre turnos
     messages: Annotated[list[AnyMessage], add_messages]
     last_order_id: str | None
+    # Aprobación del turno anterior (pendiente, rechazada o ejecutada): permite
+    # responder a "sí, procede" sin confundirlo con la aprobación del operador.
+    last_approval: dict[str, Any] | None
 
     # Se reinician en cada turno
     intent: dict[str, Any] | None

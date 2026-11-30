@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from shopflow.graph.state import SupportState, trace_event
@@ -21,7 +22,13 @@ def build_order_agent(gateway: MCPGateway):
         elif action == "refund_check":
             tool, tool_args = "request_refund", {"order_id": args["order_id"], "amount": args["amount"], "dry_run": True}
         elif action == "refund_request":
-            tool, tool_args = "request_refund", {"order_id": args["order_id"], "amount": args["amount"]}
+            # Clave de idempotencia ligada al mensaje del turno: si el gateway reintenta tras un
+            # timeout (la primera llamada pudo ejecutarse), el servidor devuelve el resultado original.
+            message_id = getattr(state["messages"][-1], "id", None) or ""
+            raw = f"{message_id}:{args['order_id']}:{args['amount']}"
+            key = "rq-" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+            tool, tool_args = "request_refund", {"order_id": args["order_id"], "amount": args["amount"],
+                                                 "idempotency_key": key}
         else:  # pragma: no cover - el coordinador solo genera acciones conocidas
             raise ValueError(f"Acción desconocida: {action}")
 

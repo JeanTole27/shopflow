@@ -66,6 +66,7 @@ class RefundResult(BaseModel):
     ok: bool
     outcome: Literal["EXECUTED", "APPROVED_AUTO", "NEEDS_APPROVAL", "REJECTED", "ESCALATE", "ERROR"]
     executed: bool = False
+    replayed: bool = False  # resultado devuelto por idempotencia (reintento), no una nueva ejecución
     dry_run: bool = False
     order_id: str | None = None
     amount: float | None = None

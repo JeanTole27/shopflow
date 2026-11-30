@@ -14,7 +14,7 @@ class DeterministicBrain:
     def __init__(self) -> None:
         self.parser = RuleBasedIntentParser()
 
-    def extract_intent(self, text, last_order_id=None):
+    def extract_intent(self, text, last_order_id=None, last_approval=None):
         return self.parser.parse(text, last_order_id), "test"
 
     def compose(self, draft, facts, system_prompt):

@@ -106,5 +106,27 @@ class OrderRepository:
             self._save_state(state)
         return pending
 
+    # --- idempotencia ---------------------------------------------------------
+    def idempotent_result(self, key: str) -> dict[str, Any] | None:
+        """Resultado guardado de una solicitud con la misma clave (reintento tras timeout)."""
+        return self._load_state().get("idempotency", {}).get(key)
+
+    def remember_result(self, key: str, result: dict[str, Any]) -> None:
+        state = self._load_state()
+        state.setdefault("idempotency", {})[key] = result
+        self._save_state(state)
+
+    def recent_duplicate(self, order_id: str, amount: float, window_seconds: int) -> dict[str, Any] | None:
+        """Reembolso idéntico (mismo pedido e importe) ejecutado hace menos de `window_seconds`."""
+        if window_seconds <= 0:
+            return None
+        now = datetime.now(timezone.utc)
+        for refund in reversed(self._load_state()["executed"]):
+            if refund["order_id"] == order_id and abs(refund["amount"] - round(amount, 2)) < 0.005:
+                age = (now - datetime.fromisoformat(refund["executed_at"])).total_seconds()
+                if age < window_seconds:
+                    return {**refund, "age_seconds": int(age)}
+        return None
+
     def reset(self) -> None:
-        self._save_state({"executed": [], "pending": {}})
+        self._save_state({"executed": [], "pending": {}, "idempotency": {}})

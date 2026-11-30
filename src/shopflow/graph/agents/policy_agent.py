@@ -30,6 +30,12 @@ def contextual_query(state: SupportState, base: str) -> str:
 def build_policy_agent(retriever: PolicyRetriever):
     async def policy_agent(state: SupportState) -> dict[str, Any]:
         task = state["current_task"]
+        if task.get("action") == "overview":
+            rules = await asyncio.to_thread(retriever.rules)
+            policy = {"query": "overview", "found": bool(rules), "best_score": 1.0 if rules else 0.0, "overview": True,
+                      "chunks": [{"source": c.source, "rule": c.rule, "text": c.text, "score": c.score} for c in rules]}
+            return {"policy": policy,
+                    "trace": trace_event(state, ACTOR, "rag_overview", rules=[c.rule for c in rules])}
         query = task["args"]["query"]
         if task["args"].get("contextual"):
             query = contextual_query(state, query)
